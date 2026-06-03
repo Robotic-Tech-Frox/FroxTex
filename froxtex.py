@@ -86,13 +86,13 @@ def inject_svg_dimensions(svg_path: Path, font_pt: float) -> None:
 
 def check_dependencies() -> dict:
     deps = {}
-    for tool in ("latex", "pdflatex", "dvisvgm", "pdf2svg", "inkscape"):
+    for tool in ("latex", "pdflatex", "dvisvgm", "pdf2svg", "inkscape", "magick", "convert"):
         deps[tool] = shutil.which(tool) is not None
-    for pkg in ("matplotlib",):
+    for pkg in ("matplotlib", "cairosvg", "PySide6", "PyQt6", "PyQt5"):
         try:
             __import__(pkg)
             deps[pkg] = True
-        except ImportError:
+        except Exception:
             deps[pkg] = False
     return deps
 
@@ -188,6 +188,189 @@ def patch_svg_color(svg_path: Path, hex_color: str) -> None:
     svg_path.write_text(content, encoding="utf-8")
 
 
+def extract_svg_dimensions(svg_path: Path) -> tuple:
+    """
+    Extrahiert width und height aus dem SVG-Tag (in px).
+    Rückgabe: (width, height) als floats, oder (None, None) falls nicht vorhanden
+    """
+    content = svg_path.read_text(encoding="utf-8")
+    
+    # width und height aus dem SVG-Tag auslesen
+    width_match = re.search(r'width=["\']([^"\']+)(?:px)?["\']', content)
+    height_match = re.search(r'height=["\']([^"\']+)(?:px)?["\']', content)
+    
+    try:
+        width = float(width_match.group(1)) if width_match else None
+        height = float(height_match.group(1)) if height_match else None
+        return (width, height)
+    except ValueError:
+        return (None, None)
+
+
+def render_svg_to_png_with_qt(svg_path: Path, png_path: Path) -> bool:
+    """Rendert ein SVG mit QtSvg direkt in eine transparente PNG-Datei."""
+    qt_imports = None
+    for variant in ("PySide6", "PyQt6", "PyQt5"):
+        try:
+            if variant == "PySide6":
+                from PySide6.QtCore import QByteArray, Qt
+                from PySide6.QtGui import QImage, QPainter
+                from PySide6.QtSvg import QSvgRenderer
+            elif variant == "PyQt6":
+                from PyQt6.QtCore import QByteArray, Qt
+                from PyQt6.QtGui import QImage, QPainter
+                from PyQt6.QtSvg import QSvgRenderer
+            else:
+                from PyQt5.QtCore import QByteArray, Qt
+                from PyQt5.QtGui import QImage, QPainter
+                from PyQt5.QtSvg import QSvgRenderer
+            qt_imports = (QByteArray, Qt, QImage, QPainter, QSvgRenderer)
+            break
+        except Exception:
+            continue
+
+    if qt_imports is None:
+        return False
+
+    QByteArray, Qt, QImage, QPainter, QSvgRenderer = qt_imports
+    try:
+        renderer = QSvgRenderer(QByteArray(svg_path.read_bytes()))
+        if hasattr(renderer, "isValid") and not renderer.isValid():
+            return False
+
+        size = renderer.defaultSize()
+        width = max(1, int(round(size.width())))
+        height = max(1, int(round(size.height())))
+
+        if width <= 1 or height <= 1:
+            vb_w, vb_h = extract_svg_dimensions(svg_path)
+            if vb_w and vb_h:
+                width = max(1, int(round(vb_w)))
+                height = max(1, int(round(vb_h)))
+
+        fmt = getattr(QImage, "Format_ARGB32", None)
+        if fmt is None:
+            fmt = QImage.Format.Format_ARGB32
+
+        image = QImage(width, height, fmt)
+        image.fill(Qt.transparent)
+
+        painter = QPainter(image)
+        try:
+            renderer.render(painter)
+        finally:
+            painter.end()
+
+        return image.save(str(png_path))
+    except Exception as e:
+        print(f"    [QtSvg-Fehler] {e}")
+        return False
+
+
+def svg_to_png(svg_path: Path, png_path: Path) -> bool:
+    """
+    Konvertiert SVG zu PNG mit erhaltenen Dimensionen und Transparenz.
+    Versucht zuerst cairosvg, dann ImageMagick, dann Fallback.
+    """
+    try:
+        # Beste Option: echtes SVG-Rasterizing über QtSvg (kein Math-Parser, kein Cairo nötig)
+        if render_svg_to_png_with_qt(svg_path, png_path):
+            return True
+
+        # Versuche cairosvg; auf Windows kann der Import an fehlendem Cairo scheitern.
+        try:
+            import cairosvg
+        except Exception:
+            cairosvg = None
+
+        if cairosvg is not None:
+            # Mit 96 DPI (Standard für Web) rendern
+            cairosvg.svg2png(
+                bytestring=svg_path.read_bytes(),
+                write_to=str(png_path),
+                dpi=96,
+            )
+            return True
+    except Exception as e:
+        print(f"    [cairosvg-Fehler] {e}")
+    
+    # Fallback: ImageMagick (convert oder magick command)
+    if shutil.which("convert"):
+        try:
+            subprocess.run(
+                ["convert", str(svg_path), "-background", "none", str(png_path)],
+                capture_output=True, timeout=30, check=True
+            )
+            return True
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            pass
+    
+    if shutil.which("magick"):
+        try:
+            subprocess.run(
+                ["magick", str(svg_path), "-background", "none", str(png_path)],
+                capture_output=True, timeout=30, check=True
+            )
+            return True
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            pass
+    
+    print(f"    [Warnung] Kein brauchbarer SVG→PNG Konverter gefunden. Installiere z.B. PySide6, cairosvg oder ImageMagick.")
+    return False
+
+
+def convert_with_matplotlib_png(snippet: str, out_path: Path, color_rgb, font_pt: float) -> bool:
+    """PNG-Fallback direkt aus dem LaTeX-Snippet, falls SVG→PNG-Konverter fehlen."""
+    try:
+        import matplotlib
+        matplotlib.use("agg")
+        import matplotlib.pyplot as plt
+
+        r, g, b = color_rgb
+        hex_color = rgb_to_hex(r, g, b)
+        s = sanitize_snippet(snippet)
+
+        if re.search(r"\\begin\s*\{(?!array)", s):
+            print("[matplotlib] Umgebungen nicht unterstützt — übersprungen.")
+            return False
+
+        math_str = s if s.startswith("$") else f"${s}$"
+
+        fig = plt.figure(figsize=(8, 2))
+        fig.patch.set_alpha(0)
+        ax = fig.add_axes((0, 0, 1, 1))
+        ax.set_axis_off()
+        ax.patch.set_alpha(0)
+        ax.set_xlim(0, 1)
+        ax.set_ylim(0, 1)
+
+        txt = ax.text(
+            0.5, 0.5, math_str,
+            ha="center", va="center",
+            fontsize=font_pt,
+            color=hex_color,
+            transform=ax.transAxes,
+        )
+
+        fig.canvas.draw()
+        try:
+            renderer_getter = getattr(fig.canvas, "get_renderer", None)
+            if renderer_getter is not None:
+                bbox = txt.get_window_extent(renderer=renderer_getter())
+                if bbox.width > 0 and bbox.height > 0:
+                    bbox_in = bbox.transformed(fig.dpi_scale_trans.inverted())
+                    fig.set_size_inches(max(bbox_in.width + 0.2, 0.5), max(bbox_in.height + 0.2, 0.3))
+        except Exception:
+            pass
+
+        plt.savefig(str(out_path), format="png", transparent=True, bbox_inches="tight", pad_inches=0.05, dpi=300)
+        plt.close(fig)
+        return True
+    except Exception as e:
+        print(f"[matplotlib-PNG-Fehler] {e}")
+        return False
+
+
 def _extract_latex_error(log: str) -> str:
     lines = log.splitlines()
     errors = [l for l in lines if l.startswith("!") or "Error" in l or "undefined" in l.lower()]
@@ -240,7 +423,7 @@ def build_tex(snippet: str, definecolor: str, fontsize_cmd: str) -> str:
     if s.startswith("$"):
         body = s
     else:
-        env_match = re.search(r"\\begin\s*\{([^}]+)\}", s)
+        env_match = re.search(r"\\begin\s*\{([^}]+)}", s)
         if env_match:
             env_name = env_match.group(1).strip()
             if env_name in DISPLAY_ENVS:
@@ -370,7 +553,7 @@ def convert_with_matplotlib(snippet: str, out_path: Path, color_rgb, font_pt: fl
 
         fig = plt.figure(figsize=(8, 2))
         fig.patch.set_alpha(0)
-        ax = fig.add_axes([0, 0, 1, 1])
+        ax = fig.add_axes((0, 0, 1, 1))
         ax.set_axis_off()
         ax.patch.set_alpha(0)
         ax.set_xlim(0, 1)
@@ -386,7 +569,10 @@ def convert_with_matplotlib(snippet: str, out_path: Path, color_rgb, font_pt: fl
 
         fig.canvas.draw()
         try:
-            renderer = fig.canvas.get_renderer()
+            renderer_getter = getattr(fig.canvas, "get_renderer", None)
+            if renderer_getter is None:
+                raise AttributeError("get_renderer not available")
+            renderer = renderer_getter()
             bbox = txt.get_window_extent(renderer=renderer)
             if bbox.width > 0 and bbox.height > 0:
                 bbox_in = bbox.transformed(fig.dpi_scale_trans.inverted())
@@ -424,7 +610,7 @@ def detect_best_backend(deps: dict) -> str:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Konvertiert LaTeX-Snippets in transparente SVG-Dateien.",
+        description="Konvertiert LaTeX-Snippets in transparente PNG- oder SVG-Dateien.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--input",     default="input.tex",   help="Eingabedatei (Standard: input.tex)")
@@ -433,6 +619,8 @@ def main():
     parser.add_argument("--font-size", default=11.0, type=float,
                         help="Schriftgröße in Google Sheets Punkten (Standard: 11)")
     parser.add_argument("--backend",   choices=["auto", "latex", "matplotlib"], default="auto")
+    parser.add_argument("--format",    choices=["png", "svg", "both"], default="png",
+                        help="Ausgabeformat: png (Standard), svg, oder both")
     parser.add_argument("--list-deps", action="store_true", help="Abhängigkeiten anzeigen")
 
     args = parser.parse_args()
@@ -460,6 +648,7 @@ def main():
     font_pt = args.font_size
     print(f"[Info] Backend:      {backend}")
     print(f"[Info] Schriftgröße: {font_pt}pt (Google Sheets)")
+    print(f"[Info] Format:       {args.format}")
 
     input_path = Path(args.input)
     if not input_path.exists():
@@ -481,29 +670,55 @@ def main():
     width = len(str(len(snippets)))
 
     for i, snippet in enumerate(snippets, start=1):
-        name     = f"latex_{i:0{width}d}.svg"
-        out_path = output_dir / name
-        preview  = snippet[:60].replace("\n", " ")
-        print(f"  [{i}/{len(snippets)}] {name}  ← {preview}{'…' if len(snippet) > 60 else ''}")
+        # Erzeuge SVG zuerst (immer, selbst wenn nur PNG gewünscht ist)
+        svg_name  = f"latex_{i:0{width}d}.svg"
+        svg_path  = output_dir / svg_name
+        png_path  = output_dir / f"latex_{i:0{width}d}.png"
+        preview   = snippet[:60].replace("\n", " ")
+        print(f"  [{i}/{len(snippets)}] {svg_name}  ← {preview}{'…' if len(snippet) > 60 else ''}")
 
         ok = False
+        png_ok = False
         if backend == "latex+dvisvgm":
             with tempfile.TemporaryDirectory() as tmpdir:
-                ok = convert_with_pdflatex_dvisvgm(snippet, out_path, color_rgb, Path(tmpdir), font_pt)
+                ok = convert_with_pdflatex_dvisvgm(snippet, svg_path, color_rgb, Path(tmpdir), font_pt)
             if not ok and deps.get("matplotlib"):
                 print("    → Fallback auf matplotlib …")
-                ok = convert_with_matplotlib(snippet, out_path, color_rgb, font_pt)
+                ok = convert_with_matplotlib(snippet, svg_path, color_rgb, font_pt)
         else:
-            ok = convert_with_matplotlib(snippet, out_path, color_rgb, font_pt)
+            ok = convert_with_matplotlib(snippet, svg_path, color_rgb, font_pt)
 
         if ok:
-            print(f"    ✓ gespeichert ({out_path.stat().st_size:,} Bytes)")
-            success_count += 1
+            print(f"    ✓ SVG gespeichert ({svg_path.stat().st_size:,} Bytes)")
+            if args.format == "svg":
+                success_count += 1
+                continue
+
+            # Konvertiere zu PNG wenn gewünscht
+            png_ok = svg_to_png(svg_path, png_path)
+            if png_ok:
+                print(f"    ✓ PNG gespeichert ({png_path.stat().st_size:,} Bytes)")
+                success_count += 1
+            else:
+                print(f"    ✗ PNG-Konvertierung fehlgeschlagen")
+
+            # Keine Zwischen-SVGs behalten, wenn nur PNG gewünscht ist
+            if args.format == "png" and png_ok and svg_path.exists():
+                svg_path.unlink()
+
+            if args.format == "both" and png_ok:
+                # SVG und PNG existieren
+                pass
         else:
-            print(f"    ✗ FEHLER — '{name}' konnte nicht erstellt werden.")
+            print(f"    ✗ FEHLER — Datei konnte nicht erstellt werden.")
 
     print(f"\n── Ergebnis ──────────────────────────────────────────")
-    print(f"  {success_count}/{len(snippets)} SVGs erfolgreich erstellt")
+    if args.format == "png":
+        print(f"  {success_count}/{len(snippets)} PNGs erfolgreich erstellt")
+    elif args.format == "svg":
+        print(f"  {success_count}/{len(snippets)} SVGs erfolgreich erstellt")
+    else:
+        print(f"  {success_count}/{len(snippets)} Dateien erfolgreich erstellt")
     print(f"  Ausgabeordner: {output_dir.resolve()}")
     print("──────────────────────────────────────────────────────")
 

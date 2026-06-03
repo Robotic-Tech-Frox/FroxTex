@@ -4,7 +4,7 @@
     <option name="autoReloadType" value="SELECTIVE" />
   </component>
   <component name="ChangeListManager">
-    <list default="true" id="0e271b1b-9891-4a01-b123-531a159f27a3" name="Changes" comment="initial">
+    <list default="true" id="0e271b1b-9891-4a01-b123-531a159f27a3" name="Changes" comment="def colours">
       <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/froxtex.py" beforeDir="false" afterPath="$PROJECT_DIR$/froxtex.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/input.tex" beforeDir="false" afterPath="$PROJECT_DIR$/input.tex" afterDir="false" />
@@ -18,6 +18,9 @@
     <persistenceIdMap>
       <entry key="_C:/Users/yanar/PycharmProjects/FroxTex" value="3Ee65cpVn1cVQXAp8PqeFtO9YPe" />
     </persistenceIdMap>
+  </component>
+  <component name="CopilotUserSelectedChatMode">
+    <option name="chatModeId" value="Agent" />
   </component>
   <component name="FileTemplateManagerImpl">
     <option name="RECENT_TEMPLATES">
@@ -85,7 +88,7 @@
       <option name="number" value="Default" />
       <option name="presentableId" value="Default" />
       <updated>1780526505292</updated>
-      <workItem from="1780526506394" duration="1512000" />
+      <workItem from="1780526506394" duration="3532000" />
     </task>
     <task id="LOCAL-00001" summary="initial">
       <option name="closed" value="true" />
@@ -95,7 +98,23 @@
       <option name="project" value="LOCAL" />
       <updated>1780527178060</updated>
     </task>
-    <option name="localTasksCounter" value="2" />
+    <task id="LOCAL-00002" summary="zw">
+      <option name="closed" value="true" />
+      <created>1780528058589</created>
+      <option name="number" value="00002" />
+      <option name="presentableId" value="LOCAL-00002" />
+      <option name="project" value="LOCAL" />
+      <updated>1780528058589</updated>
+    </task>
+    <task id="LOCAL-00003" summary="def colours">
+      <option name="closed" value="true" />
+      <created>1780528259721</created>
+      <option name="number" value="00003" />
+      <option name="presentableId" value="LOCAL-00003" />
+      <option name="project" value="LOCAL" />
+      <updated>1780528259721</updated>
+    </task>
+    <option name="localTasksCounter" value="4" />
     <servers />
   </component>
   <component name="TypeScriptGeneratedFilesManager">
@@ -103,7 +122,9 @@
   </component>
   <component name="VcsManagerConfiguration">
     <MESSAGE value="initial" />
-    <option name="LAST_COMMIT_MESSAGE" value="initial" />
+    <MESSAGE value="zw" />
+    <MESSAGE value="def colours" />
+    <option name="LAST_COMMIT_MESSAGE" value="def colours" />
   </component>
   <component name="github-copilot-workspace">
     <instructionFileLocations>

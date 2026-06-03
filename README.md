@@ -27,7 +27,7 @@
 
 # FroxTex
 
-Konvertiert LaTeX-Snippets in **transparente, unendlich skalierbare SVG-Dateien**.
+Konvertiert LaTeX-Snippets in **transparente PNG- oder SVG-Dateien**.
 
 ## Installation (Windows)
 
@@ -50,10 +50,10 @@ dvisvgm --version
 ### Schritt 3 — Python-Pakete
 
 ```cmd
-pip install matplotlib
+pip install PySide6
 ```
 
-> `matplotlib` wird als automatischer Fallback genutzt, falls LaTeX nicht verfügbar ist.
+> `PySide6` wird als bevorzugter SVG→PNG-Rasterizer genutzt. Optional kann `cairosvg` zusätzlich installiert werden.
 
 ### Schnelltest
 
@@ -102,13 +102,13 @@ $
 \sum_{n=1}^{\infty} \frac{1}{n^2} = \frac{\pi^2}{6}
 ```
 
-Jedes Snippet wird zu einer eigenen SVG-Datei:
+Standardmäßig wird jedes Snippet zu einer eigenen PNG-Datei:
 ```
 output_svgs/
-├── latex_1.svg
-├── latex_2.svg
-├── latex_3.svg
-└── latex_4.svg
+├── latex_1.png
+├── latex_2.png
+├── latex_3.png
+└── latex_4.png
 ```
 
 > ⚠️ Der Ausgabeordner wird bei **jedem** Aufruf vollständig geleert!
@@ -124,10 +124,10 @@ output_svgs/
 
 ## Backends (automatisch gewählt)
 
-| Backend         | Qualität | LaTeX-Support | Anforderungen               |
-|-----------------|----------|---------------|-----------------------------|
-| `latex+dvisvgm` | ★★★★★   | Vollständig   | TeX Live / MiKTeX + dvisvgm |
-| `matplotlib`    | ★★★☆☆   | Math-Mode     | `pip install matplotlib`    |
+| Backend         | Qualität | LaTeX-Support | Anforderungen                          |
+|-----------------|----------|---------------|----------------------------------------|
+| `latex+dvisvgm` | ★★★★★   | Vollständig   | TeX Live / MiKTeX + dvisvgm + QtSvg    |
+| `matplotlib`    | ★★★☆☆   | Math-Mode     | `pip install matplotlib`                |
 
 Das Tool wählt automatisch das beste verfügbare Backend und fällt bei Fehlern auf das nächste zurück.
 
@@ -137,7 +137,7 @@ Das Tool wählt automatisch das beste verfügbare Backend und fällt bei Fehlern
 --input   PATH    Eingabedatei        (Standard: input.tex)
 --output  DIR     Ausgabeordner       (Standard: output_svgs/)
 --color   COLOR   Textfarbe           (Standard: black)
---dpi     INT     Auflösung           (Standard: 300)
+--format  png/svg/both Ausgabeformat    (Standard: png)
 --backend         auto / latex / matplotlib
 --list-deps       Abhängigkeiten prüfen
 ```
