@@ -5,27 +5,14 @@ latex2svg — Konvertiert LaTeX-Ausdrücke in transparente, skalierbare SVGs.
 Verwendung:
     python latex2svg.py [optionen]
 
-Optionen:
-    --input   PATH    Eingabedatei mit LaTeX (Standard: input.tex)
-    --output  DIR     Ausgabeordner für SVGs      (Standard: output_svgs/)
-    --color   COLOR   Textfarbe, z.B. '#1a1a2e', 'black', 'red' (Standard: black)
-    --dpi     INT     Render-Auflösung (Standard: 300)
-    --help            Diese Hilfe anzeigen
-
 Dateiformat:
-    Verschiedene LaTeX-Snippets werden in der Eingabedatei mit einem einzelnen
-    '$' auf einer eigenen Zeile (oder auch inline) getrennt.
+    Snippets in der Eingabedatei mit $ auf einer eigenen Zeile trennen:
 
-    Beispiel input.tex:
         E = mc^2
         $
-        \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}
+        \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}
         $
-        \\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}
-
-Abhängigkeiten (werden automatisch geprüft):
-    - System-Tools:  pdflatex, dvisvgm   (MiKTeX oder TeX Live)
-    - Optional:      matplotlib           (pip install matplotlib)
+        \\begin{align} ... \\end{align}
 """
 
 import argparse
@@ -35,6 +22,62 @@ import sys
 import tempfile
 import re
 from pathlib import Path
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Google Sheets Punktgrößen → LaTeX pt
+# ──────────────────────────────────────────────────────────────────────────────
+DEFAULT_FONT_SIZE_PT = 11
+
+
+def sheets_pt_to_latex(pt: float) -> str:
+    leading = round(pt * 1.2, 1)
+    return f"\\fontsize{{{pt}}}{{{leading}}}\\selectfont"
+
+
+def inject_svg_dimensions(svg_path: Path, font_pt: float) -> None:
+    """
+    Setzt explizite width/height im <svg>-Tag (in px, 96dpi-Basis),
+    behält viewBox → bleibt unendlich skalierbar.
+    Bugfix: nur Attribute im öffnenden <svg ...> Tag anfassen,
+    nicht stroke-width oder andere width-Vorkommen.
+    """
+    content = svg_path.read_text(encoding="utf-8")
+
+    # viewBox aus dem SVG-Tag lesen
+    vb_match = re.search(r"viewBox=[\"']([^\"']+)[\"']", content)
+    if not vb_match:
+        return
+
+    try:
+        parts = vb_match.group(1).split()
+        vb_w = float(parts[2])
+        vb_h = float(parts[3])
+    except (IndexError, ValueError):
+        return
+
+    # dvisvgm: viewBox-Einheiten sind bp (big points = 1/72 inch)
+    # 1bp = 96/72 px = 1.3333px am Bildschirm
+    scale = font_pt / DEFAULT_FONT_SIZE_PT
+    px_w  = round(vb_w * 1.3333 * scale, 2)
+    px_h  = round(abs(vb_h) * 1.3333 * scale, 2)
+
+    # Den öffnenden <svg ...> Block isolieren und dort nur width/height setzen
+    svg_tag_match = re.search(r"<svg\b([^>]*)>", content, re.DOTALL)
+    if not svg_tag_match:
+        return
+
+    attrs = svg_tag_match.group(1)
+
+    # width/height aus den Attributen entfernen (falls vorhanden)
+    attrs = re.sub(r'\s+width=["\'][^"\']*["\']', '', attrs)
+    attrs = re.sub(r'\s+height=["\'][^"\']*["\']', '', attrs)
+
+    # Neu einfügen
+    new_tag = f'<svg width="{px_w}px" height="{px_h}px"{attrs}>'
+    content  = content[:svg_tag_match.start()] + new_tag + content[svg_tag_match.end():]
+
+    svg_path.write_text(content, encoding="utf-8")
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -55,31 +98,17 @@ def check_dependencies() -> dict:
 
 
 def color_to_rgb_tuple(color: str):
-    """
-    Gibt (r, g, b) als Floats 0.0–1.0 zurück.
-    Unterstützt: benannte Farben, #rrggbb, #rgb, rgb(...), rgba(...)
-    """
     color = color.strip()
-
     named = {
-        "black":     (0, 0, 0),
-        "white":     (1, 1, 1),
-        "red":       (1, 0, 0),
-        "green":     (0, 0.502, 0),
-        "blue":      (0, 0, 1),
-        "cyan":      (0, 1, 1),
-        "magenta":   (1, 0, 1),
-        "yellow":    (1, 1, 0),
-        "gray":      (0.5, 0.5, 0.5),
-        "darkgray":  (0.25, 0.25, 0.25),
-        "lightgray": (0.75, 0.75, 0.75),
-        "orange":    (1, 0.647, 0),
-        "purple":    (0.502, 0, 0.502),
-        "violet":    (0.502, 0, 1),
-        "brown":     (0.647, 0.165, 0.165),
-        "olive":     (0.502, 0.502, 0),
-        "teal":      (0, 0.502, 0.502),
-        "lime":      (0, 1, 0),
+        "black":     (0, 0, 0),         "white":     (1, 1, 1),
+        "red":       (1, 0, 0),         "green":     (0, 0.502, 0),
+        "blue":      (0, 0, 1),         "cyan":      (0, 1, 1),
+        "magenta":   (1, 0, 1),         "yellow":    (1, 1, 0),
+        "gray":      (0.5, 0.5, 0.5),   "darkgray":  (0.25, 0.25, 0.25),
+        "lightgray": (0.75, 0.75, 0.75),"orange":    (1, 0.647, 0),
+        "purple":    (0.502, 0, 0.502), "violet":    (0.502, 0, 1),
+        "brown":     (0.647, 0.165, 0.165), "olive": (0.502, 0.502, 0),
+        "teal":      (0, 0.502, 0.502), "lime":      (0, 1, 0),
         "pink":      (1, 0.753, 0.796),
     }
     if color.lower() in named:
@@ -91,16 +120,10 @@ def color_to_rgb_tuple(color: str):
         if len(h) == 3:
             h = "".join(c * 2 for c in h)
         if len(h) >= 6:
-            return (
-                int(h[0:2], 16) / 255,
-                int(h[2:4], 16) / 255,
-                int(h[4:6], 16) / 255,
-            )
+            return (int(h[0:2], 16)/255, int(h[2:4], 16)/255, int(h[4:6], 16)/255)
 
     rgb_match = re.fullmatch(
-        r"rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*[\d.]+)?\s*\)",
-        color,
-    )
+        r"rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*[\d.]+)?\s*\)", color)
     if rgb_match:
         vals = [float(rgb_match.group(i)) for i in range(1, 4)]
         if any(v > 1.0 for v in vals):
@@ -111,14 +134,13 @@ def color_to_rgb_tuple(color: str):
     return (0, 0, 0)
 
 
+def rgb_to_hex(r, g, b) -> str:
+    """CSS Hex-Farbe — funktioniert überall (matplotlib, SVG-Patches)."""
+    return f"#{int(r*255):02x}{int(g*255):02x}{int(b*255):02x}"
+
+
 def rgb_to_latex_definecolor(r, g, b) -> str:
-    """Gibt einen vollständigen \\definecolor-Befehl zurück."""
-    # xcolor RGB model: Werte 0–1, kommagetrennt
     return f"\\definecolor{{usercolor}}{{rgb}}{{{r:.4f},{g:.4f},{b:.4f}}}"
-
-
-def rgb_to_css(r, g, b) -> str:
-    return f"rgb({int(r*255)},{int(g*255)},{int(b*255)})"
 
 
 def parse_latex_file(filepath: Path) -> list:
@@ -128,27 +150,38 @@ def parse_latex_file(filepath: Path) -> list:
 
 
 def prepare_output_dir(output_dir: Path) -> None:
+    """Leert den Ausgabeordner, behält aber .gitignore und .git*-Dateien."""
     if output_dir.exists():
-        shutil.rmtree(output_dir)
-    output_dir.mkdir(parents=True)
+        for item in output_dir.iterdir():
+            if item.name.startswith(".git"):
+                continue
+            if item.is_dir():
+                shutil.rmtree(item)
+            else:
+                item.unlink()
+    else:
+        output_dir.mkdir(parents=True)
     print(f"[Info] Ausgabeordner bereinigt: {output_dir}")
 
 
-def patch_svg_color(svg_path: Path, css_color: str) -> None:
+def patch_svg_color(svg_path: Path, hex_color: str) -> None:
     content = svg_path.read_text(encoding="utf-8")
-    replacements = [
-        (r"fill='#000000'",   f"fill='{css_color}'"),
-        (r'fill="#000000"',   f'fill="{css_color}"'),
-        (r"fill='black'",     f"fill='{css_color}'"),
-        (r'fill="black"',     f'fill="{css_color}"'),
-        (r"fill:#000000",     f"fill:{css_color}"),
-        (r"fill:black",       f"fill:{css_color}"),
-        (r"stroke='#000000'", f"stroke='{css_color}'"),
-        (r'stroke="#000000"', f'stroke="{css_color}"'),
-        (r"stroke='black'",   f"stroke='{css_color}'"),
-        (r'stroke="black"',   f'stroke="{css_color}"'),
+    # Nur im SVG-Inhalt, nicht in Attributnamen
+    patterns = [
+        (r"fill='#000000'",    f"fill='{hex_color}'"),
+        (r'fill="#000000"',    f'fill="{hex_color}"'),
+        (r"fill='black'",      f"fill='{hex_color}'"),
+        (r'fill="black"',      f'fill="{hex_color}"'),
+        (r"fill:#000000\b",    f"fill:{hex_color}"),
+        (r"fill:black\b",      f"fill:{hex_color}"),
+        (r"stroke='#000000'",  f"stroke='{hex_color}'"),
+        (r'stroke="#000000"',  f'stroke="{hex_color}"'),
+        (r"stroke='black'",    f"stroke='{hex_color}'"),
+        (r'stroke="black"',    f'stroke="{hex_color}"'),
+        (r"stroke:#000000\b",  f"stroke:{hex_color}"),
+        (r"stroke:black\b",    f"stroke:{hex_color}"),
     ]
-    for pattern, replacement in replacements:
+    for pattern, replacement in patterns:
         content = re.sub(pattern, replacement, content)
     svg_path.write_text(content, encoding="utf-8")
 
@@ -160,11 +193,10 @@ def _extract_latex_error(log: str) -> str:
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# LaTeX-Templates  (pdflatex-kompatibel, kein unicode-math)
+# LaTeX-Templates
 # ──────────────────────────────────────────────────────────────────────────────
 
-# Für math-only Snippets (kein \begin{} auf oberster Ebene)
-TEMPLATE_MATH = r"""\documentclass[12pt,border=4pt]{{standalone}}
+TEMPLATE_BASE = r"""\documentclass[12pt,border=4pt]{{standalone}}
 \usepackage{{amsmath,amssymb,amsfonts,mathtools}}
 \usepackage[T1]{{fontenc}}
 \usepackage[utf8]{{inputenc}}
@@ -172,68 +204,72 @@ TEMPLATE_MATH = r"""\documentclass[12pt,border=4pt]{{standalone}}
 {definecolor}
 \begin{{document}}
 \color{{usercolor}}
-$\displaystyle {content} $
+{fontsize_cmd}
+{body}
 \end{{document}}
 """
 
-# Für Snippets die bereits \begin{...} enthalten (align, pmatrix, etc.)
-TEMPLATE_ENV = r"""\documentclass[12pt,border=4pt]{{standalone}}
-\usepackage{{amsmath,amssymb,amsfonts,mathtools}}
-\usepackage[T1]{{fontenc}}
-\usepackage[utf8]{{inputenc}}
-\usepackage{{xcolor}}
-{definecolor}
-\begin{{document}}
-\color{{usercolor}}
-{content}
-\end{{document}}
-"""
-
-# Für reinen Text
-TEMPLATE_TEXT = r"""\documentclass[12pt,border=4pt]{{standalone}}
-\usepackage{{amsmath,amssymb,amsfonts,mathtools}}
-\usepackage[T1]{{fontenc}}
-\usepackage[utf8]{{inputenc}}
-\usepackage{{xcolor}}
-{definecolor}
-\begin{{document}}
-\color{{usercolor}}
-{content}
-\end{{document}}
-"""
+# Umgebungen die direkt im Dokument stehen (ohne $ drum herum)
+DISPLAY_ENVS = {
+    "align", "align*", "aligned",
+    "equation", "equation*",
+    "gather", "gather*", "gathered",
+    "multline", "multline*",
+    "flalign", "flalign*",
+    "split",
+}
 
 
-def choose_template(snippet: str) -> str:
-    """Wählt das passende Template basierend auf dem Snippet-Inhalt."""
+def sanitize_snippet(snippet: str) -> str:
+    """
+    Bereinigt häufige Fehler in Snippets:
+    - Entfernt &= außerhalb von align-Umgebungen (& ist nur in tabular/align gültig)
+    """
     s = snippet.strip()
-    # Enthält das Snippet eine LaTeX-Umgebung?
-    if re.search(r"\\begin\s*\{", s):
-        return TEMPLATE_ENV
-    # Enthält es \text, \mathbf etc. aber kein $ → display math
-    if re.search(r"\\[a-zA-Z]", s) and not s.startswith("$"):
-        return TEMPLATE_MATH
-    # Bereits in $ eingeschlossen
+    # Kein \begin{align} aber & vorhanden → & entfernen
+    if "&" in s and not re.search(r"\\begin\s*\{", s):
+        s = s.replace("&", "")
+    return s
+
+
+def build_tex(snippet: str, definecolor: str, fontsize_cmd: str) -> str:
+    s = sanitize_snippet(snippet)
+
     if s.startswith("$"):
-        return TEMPLATE_TEXT
-    # Normaler Ausdruck → display math
-    return TEMPLATE_MATH
+        body = s
+    else:
+        env_match = re.search(r"\\begin\s*\{([^}]+)\}", s)
+        if env_match:
+            env_name = env_match.group(1).strip()
+            if env_name in DISPLAY_ENVS:
+                body = s                            # direkt ins Dokument
+            else:
+                body = f"$\\displaystyle {s} $"    # pmatrix, bmatrix, cases …
+        else:
+            body = f"$\\displaystyle {s} $"        # normaler Ausdruck
+
+    return TEMPLATE_BASE.format(
+        definecolor=definecolor,
+        fontsize_cmd=fontsize_cmd,
+        body=body,
+    )
 
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Backend 1: pdflatex + dvisvgm
 # ──────────────────────────────────────────────────────────────────────────────
 
-def convert_with_pdflatex_dvisvgm(snippet: str, out_path: Path, color_rgb, tmpdir: Path) -> bool:
-    r, g, b = color_rgb
-    definecolor = rgb_to_latex_definecolor(r, g, b)
-
-    template = choose_template(snippet)
-    tex_content = template.format(definecolor=definecolor, content=snippet)
+def convert_with_pdflatex_dvisvgm(
+    snippet: str, out_path: Path, color_rgb, tmpdir: Path, font_pt: float
+) -> bool:
+    r, g, b   = color_rgb
+    definecolor  = rgb_to_latex_definecolor(r, g, b)
+    fontsize_cmd = sheets_pt_to_latex(font_pt)
+    tex_content  = build_tex(snippet, definecolor, fontsize_cmd)
 
     tex_file = tmpdir / "input.tex"
     tex_file.write_text(tex_content, encoding="utf-8")
 
-    # pdflatex → PDF
     compiler = "pdflatex" if shutil.which("pdflatex") else ("latex" if shutil.which("latex") else None)
     if not compiler:
         return False
@@ -243,32 +279,30 @@ def convert_with_pdflatex_dvisvgm(snippet: str, out_path: Path, color_rgb, tmpdi
             [compiler, "-interaction=nonstopmode", "-output-directory", str(tmpdir), str(tex_file)],
             capture_output=True, text=True, timeout=60,
         )
-
         if result.returncode != 0:
             log_file = tmpdir / "input.log"
             log = log_file.read_text(errors="replace") if log_file.exists() else result.stdout + result.stderr
             print(f"[{compiler}-Fehler]\n{_extract_latex_error(log)}")
             return False
 
-        if compiler == "pdflatex":
-            # PDF → SVG via dvisvgm --pdf
-            pdf_file = tmpdir / "input.pdf"
-            svg_tmp  = tmpdir / "input.svg"
+        svg_tmp = tmpdir / "input.svg"
 
+        if compiler == "pdflatex":
+            pdf_file = tmpdir / "input.pdf"
             if shutil.which("dvisvgm"):
                 r2 = subprocess.run(
                     ["dvisvgm", "--pdf", "--no-fonts", "--exact", f"--output={svg_tmp}", str(pdf_file)],
                     capture_output=True, text=True, timeout=60,
                 )
                 if r2.returncode != 0 or not svg_tmp.exists():
-                    # dvisvgm < 2.x hat kein --pdf, versuche Inkscape
                     if shutil.which("inkscape"):
                         subprocess.run(
                             ["inkscape", "--export-type=svg", f"--export-filename={svg_tmp}", str(pdf_file)],
                             capture_output=True, timeout=60,
                         )
                     elif shutil.which("pdf2svg"):
-                        subprocess.run(["pdf2svg", str(pdf_file), str(svg_tmp)], capture_output=True, timeout=60)
+                        subprocess.run(["pdf2svg", str(pdf_file), str(svg_tmp)],
+                                       capture_output=True, timeout=60)
                     else:
                         print(f"[dvisvgm-Fehler] {r2.stderr.strip()}")
                         return False
@@ -278,15 +312,13 @@ def convert_with_pdflatex_dvisvgm(snippet: str, out_path: Path, color_rgb, tmpdi
                     capture_output=True, timeout=60,
                 )
             elif shutil.which("pdf2svg"):
-                subprocess.run(["pdf2svg", str(pdf_file), str(svg_tmp)], capture_output=True, timeout=60)
+                subprocess.run(["pdf2svg", str(pdf_file), str(svg_tmp)],
+                               capture_output=True, timeout=60)
             else:
-                print("[Fehler] Kein PDF→SVG Konverter (dvisvgm/inkscape/pdf2svg) gefunden.")
+                print("[Fehler] Kein PDF→SVG Konverter gefunden.")
                 return False
-
         else:
-            # latex → DVI → SVG
             dvi_file = tmpdir / "input.dvi"
-            svg_tmp  = tmpdir / "input.svg"
             r2 = subprocess.run(
                 ["dvisvgm", "--no-fonts", "--exact", f"--output={svg_tmp}", str(dvi_file)],
                 capture_output=True, text=True, timeout=60,
@@ -296,14 +328,13 @@ def convert_with_pdflatex_dvisvgm(snippet: str, out_path: Path, color_rgb, tmpdi
                 return False
 
         if not svg_tmp.exists():
-            print("[Fehler] SVG-Datei wurde nicht erzeugt.")
+            print("[Fehler] SVG nicht erzeugt.")
             return False
 
-        # Farbe nachkorrigieren
-        css = rgb_to_css(r, g, b)
         if (r, g, b) != (0, 0, 0):
-            patch_svg_color(svg_tmp, css)
+            patch_svg_color(svg_tmp, rgb_to_hex(r, g, b))
 
+        inject_svg_dimensions(svg_tmp, font_pt)
         shutil.copy(svg_tmp, out_path)
         return True
 
@@ -316,30 +347,24 @@ def convert_with_pdflatex_dvisvgm(snippet: str, out_path: Path, color_rgb, tmpdi
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Backend 2: matplotlib  (Fallback)
+# Backend 2: matplotlib (Fallback)
 # ──────────────────────────────────────────────────────────────────────────────
 
-def convert_with_matplotlib(snippet: str, out_path: Path, color_rgb) -> bool:
+def convert_with_matplotlib(snippet: str, out_path: Path, color_rgb, font_pt: float) -> bool:
     try:
         import matplotlib
         matplotlib.use("svg")
         import matplotlib.pyplot as plt
 
-        r, g, b = color_rgb
-        css_color = rgb_to_css(r, g, b)
+        r, g, b   = color_rgb
+        hex_color = rgb_to_hex(r, g, b)   # matplotlib akzeptiert #rrggbb problemlos
+        s = sanitize_snippet(snippet)
 
-        s = snippet.strip()
-
-        # \begin{...} Umgebungen kann matplotlib nicht rendern
         if re.search(r"\\begin\s*\{(?!array)", s):
             print("[matplotlib] Umgebungen nicht unterstützt — übersprungen.")
             return False
 
-        # In math mode wrappen
-        if not s.startswith("$"):
-            math_str = f"${s}$"
-        else:
-            math_str = s
+        math_str = s if s.startswith("$") else f"${s}$"
 
         fig = plt.figure(figsize=(8, 2))
         fig.patch.set_alpha(0)
@@ -350,34 +375,25 @@ def convert_with_matplotlib(snippet: str, out_path: Path, color_rgb) -> bool:
         ax.set_ylim(0, 1)
 
         txt = ax.text(
-            0.5, 0.5,
-            math_str,
+            0.5, 0.5, math_str,
             ha="center", va="center",
-            fontsize=32,
-            color=css_color,
+            fontsize=font_pt,
+            color=hex_color,
             transform=ax.transAxes,
         )
 
-        # Renderer ermitteln — kompatibel mit allen matplotlib-Versionen
         fig.canvas.draw()
         try:
             renderer = fig.canvas.get_renderer()
+            bbox = txt.get_window_extent(renderer=renderer)
+            if bbox.width > 0 and bbox.height > 0:
+                bbox_in = bbox.transformed(fig.dpi_scale_trans.inverted())
+                fig.set_size_inches(max(bbox_in.width + 0.2, 0.5), max(bbox_in.height + 0.2, 0.3))
         except AttributeError:
-            from matplotlib.backends.backend_svg import FigureCanvasSVG
-            import io
-            buf = io.BytesIO()
-            fig.savefig(buf, format="svg", transparent=True, bbox_inches="tight", pad_inches=0.05)
-            buf.seek(0)
-            out_path.write_bytes(buf.read())
-            plt.close(fig)
-            return True
+            pass
 
-        bbox = txt.get_window_extent(renderer=renderer)
-        if bbox.width > 0 and bbox.height > 0:
-            bbox_in = bbox.transformed(fig.dpi_scale_trans.inverted())
-            fig.set_size_inches(max(bbox_in.width + 0.2, 0.5), max(bbox_in.height + 0.2, 0.3))
-
-        plt.savefig(str(out_path), format="svg", transparent=True, bbox_inches="tight", pad_inches=0.05)
+        plt.savefig(str(out_path), format="svg", transparent=True,
+                    bbox_inches="tight", pad_inches=0.05)
         plt.close(fig)
         return True
 
@@ -409,11 +425,12 @@ def main():
         description="Konvertiert LaTeX-Snippets in transparente SVG-Dateien.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--input",   default="input.tex",   help="Eingabedatei (Standard: input.tex)")
-    parser.add_argument("--output",  default="output_svgs", help="Ausgabeordner (Standard: output_svgs/)")
-    parser.add_argument("--color",   default="black",       help="Textfarbe, z.B. '#ff0000', 'blue'")
-    parser.add_argument("--dpi",     default=300, type=int, help="Render-DPI (Standard: 300)")
-    parser.add_argument("--backend", choices=["auto", "latex", "matplotlib"], default="auto")
+    parser.add_argument("--input",     default="input.tex",   help="Eingabedatei (Standard: input.tex)")
+    parser.add_argument("--output",    default="output_svgs", help="Ausgabeordner (Standard: output_svgs/)")
+    parser.add_argument("--color",     default="black",       help="Textfarbe, z.B. '#ff0000', 'blue'")
+    parser.add_argument("--font-size", default=11.0, type=float,
+                        help="Schriftgröße in Google Sheets Punkten (Standard: 11)")
+    parser.add_argument("--backend",   choices=["auto", "latex", "matplotlib"], default="auto")
     parser.add_argument("--list-deps", action="store_true", help="Abhängigkeiten anzeigen")
 
     args = parser.parse_args()
@@ -435,14 +452,12 @@ def main():
         backend = "matplotlib"
 
     if backend == "none":
-        print(
-            "[Fehler] Kein Backend gefunden.\n"
-            "  • MiKTeX: https://miktex.org/download\n"
-            "  • pip install matplotlib\n"
-        )
+        print("[Fehler] Kein Backend gefunden.\n  • MiKTeX: https://miktex.org/download\n  • pip install matplotlib")
         sys.exit(1)
 
-    print(f"[Info] Backend: {backend}")
+    font_pt = args.font_size
+    print(f"[Info] Backend:      {backend}")
+    print(f"[Info] Schriftgröße: {font_pt}pt (Google Sheets)")
 
     input_path = Path(args.input)
     if not input_path.exists():
@@ -451,12 +466,12 @@ def main():
 
     snippets = parse_latex_file(input_path)
     if not snippets:
-        print("[Fehler] Keine LaTeX-Snippets gefunden.")
+        print("[Fehler] Keine Snippets gefunden.")
         sys.exit(1)
 
     print(f"[Info] {len(snippets)} Snippet(s) gefunden.")
 
-    color_rgb = color_to_rgb_tuple(args.color)
+    color_rgb  = color_to_rgb_tuple(args.color)
     output_dir = Path(args.output)
     prepare_output_dir(output_dir)
 
@@ -464,21 +479,20 @@ def main():
     width = len(str(len(snippets)))
 
     for i, snippet in enumerate(snippets, start=1):
-        name = f"latex_{i:0{width}d}.svg"
+        name     = f"latex_{i:0{width}d}.svg"
         out_path = output_dir / name
-        preview = snippet[:60].replace("\n", " ")
+        preview  = snippet[:60].replace("\n", " ")
         print(f"  [{i}/{len(snippets)}] {name}  ← {preview}{'…' if len(snippet) > 60 else ''}")
 
         ok = False
-
         if backend == "latex+dvisvgm":
             with tempfile.TemporaryDirectory() as tmpdir:
-                ok = convert_with_pdflatex_dvisvgm(snippet, out_path, color_rgb, Path(tmpdir))
+                ok = convert_with_pdflatex_dvisvgm(snippet, out_path, color_rgb, Path(tmpdir), font_pt)
             if not ok and deps.get("matplotlib"):
                 print("    → Fallback auf matplotlib …")
-                ok = convert_with_matplotlib(snippet, out_path, color_rgb)
+                ok = convert_with_matplotlib(snippet, out_path, color_rgb, font_pt)
         else:
-            ok = convert_with_matplotlib(snippet, out_path, color_rgb)
+            ok = convert_with_matplotlib(snippet, out_path, color_rgb, font_pt)
 
         if ok:
             print(f"    ✓ gespeichert ({out_path.stat().st_size:,} Bytes)")
