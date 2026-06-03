@@ -55,6 +55,16 @@ pip install PySide6
 
 > `PySide6` wird als bevorzugter SVG→PNG-Rasterizer genutzt. Optional kann `cairosvg` zusätzlich installiert werden.
 
+### PNG-Qualität erhöhen
+
+Für schärfere PNGs kannst du die Rasterauflösung erhöhen:
+
+```cmd
+python froxtex.py --png-dpi 1200
+```
+
+Standard ist bereits hoch gesetzt, damit die Ausgabe sauber bleibt.
+
 ### Schnelltest
 
 ```cmd
@@ -137,7 +147,8 @@ Das Tool wählt automatisch das beste verfügbare Backend und fällt bei Fehlern
 --input   PATH    Eingabedatei        (Standard: input.tex)
 --output  DIR     Ausgabeordner       (Standard: output_svgs/)
 --color   COLOR   Textfarbe           (Standard: black)
---format  png/svg/both Ausgabeformat    (Standard: png)
+--format    png/svg/both Ausgabeformat    (Standard: png)
+--png-dpi   INT         PNG-Rasterauflösung (Standard: 600)
 --backend         auto / latex / matplotlib
 --list-deps       Abhängigkeiten prüfen
 ```

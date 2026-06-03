@@ -16,6 +16,7 @@ Dateiformat:
 """
 
 import argparse
+import importlib
 import shutil
 import subprocess
 import sys
@@ -207,24 +208,22 @@ def extract_svg_dimensions(svg_path: Path) -> tuple:
         return (None, None)
 
 
-def render_svg_to_png_with_qt(svg_path: Path, png_path: Path) -> bool:
+def render_svg_to_png_with_qt(svg_path: Path, png_path: Path, png_dpi: int) -> bool:
     """Rendert ein SVG mit QtSvg direkt in eine transparente PNG-Datei."""
     qt_imports = None
     for variant in ("PySide6", "PyQt6", "PyQt5"):
         try:
-            if variant == "PySide6":
-                from PySide6.QtCore import QByteArray, Qt
-                from PySide6.QtGui import QImage, QPainter
-                from PySide6.QtSvg import QSvgRenderer
-            elif variant == "PyQt6":
-                from PyQt6.QtCore import QByteArray, Qt
-                from PyQt6.QtGui import QImage, QPainter
-                from PyQt6.QtSvg import QSvgRenderer
-            else:
-                from PyQt5.QtCore import QByteArray, Qt
-                from PyQt5.QtGui import QImage, QPainter
-                from PyQt5.QtSvg import QSvgRenderer
-            qt_imports = (QByteArray, Qt, QImage, QPainter, QSvgRenderer)
+            qtcore = importlib.import_module(f"{variant}.QtCore")
+            qtgui = importlib.import_module(f"{variant}.QtGui")
+            qtsvg = importlib.import_module(f"{variant}.QtSvg")
+            qt_imports = (
+                getattr(qtcore, "QByteArray"),
+                getattr(qtcore, "QRectF"),
+                getattr(qtcore, "Qt"),
+                getattr(qtgui, "QImage"),
+                getattr(qtgui, "QPainter"),
+                getattr(qtsvg, "QSvgRenderer"),
+            )
             break
         except Exception:
             continue
@@ -232,7 +231,7 @@ def render_svg_to_png_with_qt(svg_path: Path, png_path: Path) -> bool:
     if qt_imports is None:
         return False
 
-    QByteArray, Qt, QImage, QPainter, QSvgRenderer = qt_imports
+    QByteArray, QRectF, Qt, QImage, QPainter, QSvgRenderer = qt_imports
     try:
         renderer = QSvgRenderer(QByteArray(svg_path.read_bytes()))
         if hasattr(renderer, "isValid") and not renderer.isValid():
@@ -252,12 +251,28 @@ def render_svg_to_png_with_qt(svg_path: Path, png_path: Path) -> bool:
         if fmt is None:
             fmt = QImage.Format.Format_ARGB32
 
-        image = QImage(width, height, fmt)
-        image.fill(Qt.transparent)
+        scale = max(1.0, float(png_dpi) / 96.0)
+        out_w = max(1, int(round(width * scale)))
+        out_h = max(1, int(round(height * scale)))
+
+        image = QImage(out_w, out_h, fmt)
+        image.fill(0)
+        dots_per_meter = max(1, int(round(png_dpi / 0.0254)))
+        image.setDotsPerMeterX(dots_per_meter)
+        image.setDotsPerMeterY(dots_per_meter)
 
         painter = QPainter(image)
         try:
-            renderer.render(painter)
+            antialias = getattr(QPainter, "Antialiasing", None)
+            text_antialias = getattr(QPainter, "TextAntialiasing", None)
+            smooth_pixmap = getattr(QPainter, "SmoothPixmapTransform", None)
+            if antialias is not None:
+                painter.setRenderHint(antialias, True)
+            if text_antialias is not None:
+                painter.setRenderHint(text_antialias, True)
+            if smooth_pixmap is not None:
+                painter.setRenderHint(smooth_pixmap, True)
+            renderer.render(painter, QRectF(0, 0, out_w, out_h))
         finally:
             painter.end()
 
@@ -267,14 +282,14 @@ def render_svg_to_png_with_qt(svg_path: Path, png_path: Path) -> bool:
         return False
 
 
-def svg_to_png(svg_path: Path, png_path: Path) -> bool:
+def svg_to_png(svg_path: Path, png_path: Path, png_dpi: int) -> bool:
     """
     Konvertiert SVG zu PNG mit erhaltenen Dimensionen und Transparenz.
     Versucht zuerst cairosvg, dann ImageMagick, dann Fallback.
     """
     try:
         # Beste Option: echtes SVG-Rasterizing über QtSvg (kein Math-Parser, kein Cairo nötig)
-        if render_svg_to_png_with_qt(svg_path, png_path):
+        if render_svg_to_png_with_qt(svg_path, png_path, png_dpi):
             return True
 
         # Versuche cairosvg; auf Windows kann der Import an fehlendem Cairo scheitern.
@@ -284,11 +299,11 @@ def svg_to_png(svg_path: Path, png_path: Path) -> bool:
             cairosvg = None
 
         if cairosvg is not None:
-            # Mit 96 DPI (Standard für Web) rendern
+            # Mit frei wählbarer DPI rendern
             cairosvg.svg2png(
                 bytestring=svg_path.read_bytes(),
                 write_to=str(png_path),
-                dpi=96,
+                dpi=png_dpi,
             )
             return True
     except Exception as e:
@@ -298,7 +313,7 @@ def svg_to_png(svg_path: Path, png_path: Path) -> bool:
     if shutil.which("convert"):
         try:
             subprocess.run(
-                ["convert", str(svg_path), "-background", "none", str(png_path)],
+                ["convert", "-density", str(png_dpi), str(svg_path), "-background", "none", str(png_path)],
                 capture_output=True, timeout=30, check=True
             )
             return True
@@ -308,7 +323,7 @@ def svg_to_png(svg_path: Path, png_path: Path) -> bool:
     if shutil.which("magick"):
         try:
             subprocess.run(
-                ["magick", str(svg_path), "-background", "none", str(png_path)],
+                ["magick", "-density", str(png_dpi), str(svg_path), "-background", "none", str(png_path)],
                 capture_output=True, timeout=30, check=True
             )
             return True
@@ -618,6 +633,8 @@ def main():
     parser.add_argument("--color",     default="m1",       help="Textfarbe, z.B. '#ff0000', 'blue', 'b1' (#f88701), 'm1' (#d9d9d0)")
     parser.add_argument("--font-size", default=11.0, type=float,
                         help="Schriftgröße in Google Sheets Punkten (Standard: 11)")
+    parser.add_argument("--png-dpi", default=1200, type=int,
+                        help="PNG-Rasterauflösung in DPI (Standard: 1200)")
     parser.add_argument("--backend",   choices=["auto", "latex", "matplotlib"], default="auto")
     parser.add_argument("--format",    choices=["png", "svg", "both"], default="png",
                         help="Ausgabeformat: png (Standard), svg, oder both")
@@ -648,6 +665,7 @@ def main():
     font_pt = args.font_size
     print(f"[Info] Backend:      {backend}")
     print(f"[Info] Schriftgröße: {font_pt}pt (Google Sheets)")
+    print(f"[Info] PNG-DPI:      {args.png_dpi}")
     print(f"[Info] Format:       {args.format}")
 
     input_path = Path(args.input)
@@ -695,7 +713,7 @@ def main():
                 continue
 
             # Konvertiere zu PNG wenn gewünscht
-            png_ok = svg_to_png(svg_path, png_path)
+            png_ok = svg_to_png(svg_path, png_path, args.png_dpi)
             if png_ok:
                 print(f"    ✓ PNG gespeichert ({png_path.stat().st_size:,} Bytes)")
                 success_count += 1
