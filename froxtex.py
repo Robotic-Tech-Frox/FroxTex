@@ -110,6 +110,8 @@ def color_to_rgb_tuple(color: str):
         "brown":     (0.647, 0.165, 0.165), "olive": (0.502, 0.502, 0),
         "teal":      (0, 0.502, 0.502), "lime":      (0, 1, 0),
         "pink":      (1, 0.753, 0.796),
+        "b1":        (0xf8/255, 0x87/255, 0x01/255),   # #f88701
+        "m1":        (0xd9/255, 0xd9/255, 0xd0/255),   # #d9d9d0
     }
     if color.lower() in named:
         return named[color.lower()]
@@ -427,7 +429,7 @@ def main():
     )
     parser.add_argument("--input",     default="input.tex",   help="Eingabedatei (Standard: input.tex)")
     parser.add_argument("--output",    default="output_svgs", help="Ausgabeordner (Standard: output_svgs/)")
-    parser.add_argument("--color",     default="black",       help="Textfarbe, z.B. '#ff0000', 'blue'")
+    parser.add_argument("--color",     default="m1",       help="Textfarbe, z.B. '#ff0000', 'blue', 'b1' (#f88701), 'm1' (#d9d9d0)")
     parser.add_argument("--font-size", default=11.0, type=float,
                         help="Schriftgröße in Google Sheets Punkten (Standard: 11)")
     parser.add_argument("--backend",   choices=["auto", "latex", "matplotlib"], default="auto")
