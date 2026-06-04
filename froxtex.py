@@ -252,10 +252,10 @@ def render_svg_to_png_with_qt(svg_path: Path, png_path: Path, png_dpi: int) -> b
             fmt = QImage.Format.Format_ARGB32
 
         scale = max(1.0, float(png_dpi) / 96.0)
-        out_w = max(1, int(round(width * scale)))
-        out_h = max(1, int(round(height * scale)))
+        hi_w = max(1, int(round(width * scale)))
+        hi_h = max(1, int(round(height * scale)))
 
-        image = QImage(out_w, out_h, fmt)
+        image = QImage(hi_w, hi_h, fmt)
         image.fill(0)
         dots_per_meter = max(1, int(round(png_dpi / 0.0254)))
         image.setDotsPerMeterX(dots_per_meter)
@@ -272,7 +272,7 @@ def render_svg_to_png_with_qt(svg_path: Path, png_path: Path, png_dpi: int) -> b
                 painter.setRenderHint(text_antialias, True)
             if smooth_pixmap is not None:
                 painter.setRenderHint(smooth_pixmap, True)
-            renderer.render(painter, QRectF(0, 0, out_w, out_h))
+            renderer.render(painter, QRectF(0, 0, hi_w, hi_h))
         finally:
             painter.end()
 
@@ -288,10 +288,6 @@ def svg_to_png(svg_path: Path, png_path: Path, png_dpi: int) -> bool:
     Versucht zuerst cairosvg, dann ImageMagick, dann Fallback.
     """
     try:
-        # Beste Option: echtes SVG-Rasterizing über QtSvg (kein Math-Parser, kein Cairo nötig)
-        if render_svg_to_png_with_qt(svg_path, png_path, png_dpi):
-            return True
-
         # Versuche cairosvg; auf Windows kann der Import an fehlendem Cairo scheitern.
         try:
             import cairosvg
@@ -308,6 +304,24 @@ def svg_to_png(svg_path: Path, png_path: Path, png_dpi: int) -> bool:
             return True
     except Exception as e:
         print(f"    [cairosvg-Fehler] {e}")
+
+    # Inkscape rendert Text meist zuverlässiger als QtSvg.
+    if shutil.which("inkscape"):
+        try:
+            subprocess.run(
+                [
+                    "inkscape",
+                    str(svg_path),
+                    f"--export-filename={png_path}",
+                    "--export-type=png",
+                    f"--export-dpi={png_dpi}",
+                    "--export-area-drawing",
+                ],
+                capture_output=True, timeout=30, check=True,
+            )
+            return True
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            pass
     
     # Fallback: ImageMagick (convert oder magick command)
     if shutil.which("convert"):
@@ -329,6 +343,10 @@ def svg_to_png(svg_path: Path, png_path: Path, png_dpi: int) -> bool:
             return True
         except (subprocess.CalledProcessError, FileNotFoundError):
             pass
+
+    # Letzter Versuch: QtSvg direkt. Das ist schnell, kann aber manche Text-Glyphen schlechter rendern.
+    if render_svg_to_png_with_qt(svg_path, png_path, png_dpi):
+        return True
     
     print(f"    [Warnung] Kein brauchbarer SVG→PNG Konverter gefunden. Installiere z.B. PySide6, cairosvg oder ImageMagick.")
     return False
@@ -424,8 +442,19 @@ def sanitize_snippet(snippet: str) -> str:
     """
     Bereinigt häufige Fehler in Snippets:
     - Entfernt &= außerhalb von align-Umgebungen (& ist nur in tabular/align gültig)
+    - Ersetzt \text{...} robust durch \mathrm{...}, damit Text in allen Renderpfaden sichtbar bleibt
     """
     s = snippet.strip()
+
+    # Manche Renderpfade verlieren \text{...}; \mathrm{...} bleibt zuverlässig sichtbar.
+    def _text_to_mathrm(match):
+        content = match.group(1)
+        # In Math-Mode explizite Leerzeichen setzen.
+        content = content.replace(" ", r"\ ")
+        return rf"\mathrm{{{content}}}"
+
+    s = re.sub(r"\\text\{([^{}]*)\}", _text_to_mathrm, s)
+
     # Kein \begin{align} aber & vorhanden → & entfernen
     if "&" in s and not re.search(r"\\begin\s*\{", s):
         s = s.replace("&", "")
@@ -634,7 +663,7 @@ def main():
     parser.add_argument("--font-size", default=11.0, type=float,
                         help="Schriftgröße in Google Sheets Punkten (Standard: 11)")
     parser.add_argument("--png-dpi", default=1200, type=int,
-                        help="PNG-Rasterauflösung in DPI (Standard: 1200)")
+                        help="PNG-Renderqualität in DPI; erhöht nur die interne Rasterauflösung (Standard: 1200)")
     parser.add_argument("--backend",   choices=["auto", "latex", "matplotlib"], default="auto")
     parser.add_argument("--format",    choices=["png", "svg", "both"], default="png",
                         help="Ausgabeformat: png (Standard), svg, oder both")
